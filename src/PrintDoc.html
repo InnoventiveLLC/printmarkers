@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <style>
+    body { font-family: Arial, sans-serif; background: #f8f9fa; color: #202124; margin: 0; padding: 32px 16px; display: flex; justify-content: center; }
+    .card { background: #fff; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); max-width: 520px; width: 100%; padding: 28px; text-align: center; }
+    h2 { margin: 0 0 8px; font-size: 20px; }
+    .status { color: #5f6368; font-size: 14px; margin: 12px 0 20px; }
+    .err { color: #c5221f; background: #fce8e6; padding: 12px; border-radius: 6px; font-size: 13px; display: none; margin-top: 12px; }
+    .btn { display: none; background: #1a73e8; color: #fff; border: none; border-radius: 6px; padding: 12px 22px; font-size: 15px; font-weight: bold; cursor: pointer; text-decoration: none; margin: 6px; }
+    .btn:hover { background: #1557b0; }
+    .btn.secondary { background: #e8f0fe; color: #1967d2; }
+  </style>
+  <?!= include_('StampLib') ?>
+</head>
+<body>
+  <div class="card">
+    <h2>🖨️ Print with Markers</h2>
+    <div id="status" class="status">Preparing your document and stamping ArUco page markers…</div>
+    <button id="printBtn" class="btn" onclick="openAndPrint()">Print PDF</button>
+    <a id="dlBtn" class="btn secondary" download="worksheet.pdf">Download PDF</a>
+    <div id="err" class="err"></div>
+  </div>
+  <iframe id="pdfFrame" style="display:none;"></iframe>
+
+  <script>
+    const DOC_ID = <?= JSON.stringify(docId) ?>;
+    let pdfUrl = '';
+
+    function showError(msg) {
+      document.getElementById('status').textContent = 'Could not prepare printable PDF.';
+      const el = document.getElementById('err');
+      el.textContent = msg;
+      el.style.display = 'block';
+    }
+
+    function openAndPrint() {
+      if (!pdfUrl) return;
+      const frame = document.getElementById('pdfFrame');
+      frame.src = pdfUrl;
+      frame.onload = function () {
+        try { frame.contentWindow.focus(); frame.contentWindow.print(); }
+        catch (e) { window.open(pdfUrl, '_blank'); }
+      };
+    }
+
+    (async function run() {
+      try {
+        const [spec, res] = await Promise.all([
+          new Promise((ok, fail) => google.script.run.withSuccessHandler(ok).withFailureHandler(fail).getMarkerSpec()),
+          new Promise((ok, fail) => google.script.run.withSuccessHandler(ok).withFailureHandler(fail).markerExportDocForPrint(DOC_ID))
+        ]);
+        const bin = atob(res.base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+
+        const stamped = await stampArUcoMarkers(bytes, spec);
+        const blob = new Blob([stamped.bytes], { type: 'application/pdf' });
+        pdfUrl = URL.createObjectURL(blob);
+
+        const dl = document.getElementById('dlBtn');
+        dl.href = pdfUrl;
+        dl.download = (res.name || 'worksheet') + ' (print).pdf';
+        dl.style.display = 'inline-block';
+
+        document.getElementById('printBtn').style.display = 'inline-block';
+        document.getElementById('status').textContent =
+          'Ready (' + stamped.pages + ' page' + (stamped.pages === 1 ? '' : 's') + ' stamped). Opening print dialog…';
+        openAndPrint();
+      } catch (e) {
+        showError(e && e.message ? e.message : String(e));
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,136 @@
+name: GAS Control Center
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Choose operation"
+        type: choice
+        required: true
+        default: "push"
+        options:
+          - pull
+          - push
+          - deploy
+          - push-and-deploy
+          - create-branch
+      account_env:
+        description: "Target Google Account"
+        type: choice
+        required: true
+        default: "Personal"
+        options:
+          - Personal
+          - School
+          - SimplyChemistry
+      new_branch_name:
+        description: "New branch name (required for create-branch; optional for pull to isolate pulled changes)"
+        type: string
+        required: false
+        default: ""
+      deploy_description:
+        description: "Deployment note (used for deploy / push-and-deploy)"
+        type: string
+        required: false
+        default: "Automated deploy from GitHub"
+
+permissions:
+  contents: write
+
+jobs:
+  run-gas-action:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Create and switch to new branch
+        if: ${{ inputs.action == 'create-branch' || (inputs.action == 'pull' && inputs.new_branch_name != '') }}
+        run: |
+          BRANCH="${{ inputs.new_branch_name }}"
+          if [ -z "$BRANCH" ]; then
+            echo "Error: You must enter a branch name for create-branch."
+            exit 1
+          fi
+          git checkout -b "$BRANCH"
+          git push -u origin "$BRANCH"
+
+      - name: Exit early if only creating a branch
+        if: ${{ inputs.action == 'create-branch' }}
+        run: echo "Branch '${{ inputs.new_branch_name }}' created and pushed."
+
+      - name: Setup Node.js
+        if: ${{ inputs.action != 'create-branch' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Configure clasp credentials & Script ID
+        if: ${{ inputs.action != 'create-branch' }}
+        env:
+          TOKEN_PERSONAL: ${{ secrets.CLASPRC_PERSONAL }}
+          TOKEN_SCHOOL: ${{ secrets.CLASPRC_SCHOOL }}
+          TOKEN_SIMPLYCHEMISTRY: ${{ secrets.CLASPRC_SIMPLYCHEMISTRY }}
+          ACCOUNT: ${{ inputs.account_env }}
+          SCRIPT_ID: ${{ vars.SCRIPT_ID }}
+        run: |
+          case "$ACCOUNT" in
+            Personal)        TOKEN="$TOKEN_PERSONAL" ;;
+            School)          TOKEN="$TOKEN_SCHOOL" ;;
+            SimplyChemistry) TOKEN="$TOKEN_SIMPLYCHEMISTRY" ;;
+            *) echo "Unknown account: $ACCOUNT"; exit 1 ;;
+          esac
+
+          if [ -z "$TOKEN" ]; then
+            echo "Error: Secret for $ACCOUNT is empty."
+            exit 1
+          fi
+
+          if [ -z "$SCRIPT_ID" ]; then
+            echo "Error: SCRIPT_ID repository variable is empty."
+            exit 1
+          fi
+
+          printf '%s\n' "$TOKEN" > ~/.clasprc.json
+          cat <<EOF > .clasp.json
+          {
+            "scriptId": "$SCRIPT_ID",
+            "rootDir": "src"
+          }
+          EOF
+
+      - name: Pull from Google Apps Script and commit
+        if: ${{ inputs.action == 'pull' }}
+        run: |
+          npx --yes @google/clasp pull
+          git add src/
+          if git diff --staged --quiet; then
+            echo "No changes pulled from Google Apps Script."
+          else
+            git commit -m "chore(gas): pull from ${{ inputs.account_env }}"
+            git push
+          fi
+
+      - name: Push to Google Apps Script
+        if: ${{ inputs.action == 'push' || inputs.action == 'push-and-deploy' }}
+        run: npx --yes @google/clasp push --force
+
+      - name: Deploy Google Apps Script
+        if: ${{ inputs.action == 'deploy' || inputs.action == 'push-and-deploy' }}
+        env:
+          DEPLOYMENT_ID: ${{ vars.DEPLOYMENT_ID }}
+          DESC: ${{ inputs.deploy_description }}
+        run: |
+          if [ -n "$DEPLOYMENT_ID" ]; then
+            npx --yes @google/clasp deploy -i "$DEPLOYMENT_ID" -d "$DESC"
+          else
+            npx --yes @google/clasp deploy -d "$DESC"
+          fi

@@ -1,0 +1,102 @@
+<!-- StampLib.html — shared by MarkerStamp.html (menu: Make Printable PDFs) and PostDialog.html
+     (Post to Classroom). Included through include_() in Markers.gs.
+     One copy of the stamping code, so the manual and the automatic path can never disagree. -->
+<script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+<script>
+// ===== STAMP-BEGIN (pure functions — no Apps Script or DOM use) ===============
+var CORNER_INDEX = { TL: 0, TR: 1, BL: 2, BR: 3 };
+
+function markerId(spec, corner, page) { return spec.cornerBase[corner] + page; }
+
+/** SVG-style path (y down, origin top-left of the black square) for one marker. */
+function markerPath(spec, id) {
+  var hex = spec.bits[String(id)];
+  if (!hex) throw new Error('No marker bits for ID ' + id);
+  var v = parseInt(hex, 16);
+  var m = spec.sizePt / 6;                       // one module in points
+  var d = '';
+  for (var r = 0; r < 6; r++) {
+    for (var c = 0; c < 6; c++) {
+      var black;
+      if (r === 0 || r === 5 || c === 0 || c === 5) black = true;
+      else black = ((v >> (15 - ((r - 1) * 4 + (c - 1)))) & 1) === 1;
+      if (black) d += 'M' + (c * m).toFixed(3) + ' ' + (r * m).toFixed(3) +
+                      'h' + m.toFixed(3) + 'v' + m.toFixed(3) + 'h' + (-m).toFixed(3) + 'z';
+    }
+  }
+  return d;
+}
+
+/** Stamps TL/TR/BL/BR markers on every page. Returns { bytes, pages }. */
+async function stampPdf(srcBytes, spec) {
+  var PDFDocument = PDFLib.PDFDocument, rgb = PDFLib.rgb;
+  var pdf = await PDFDocument.load(srcBytes);
+  var pages = pdf.getPages();
+  if (pages.length > spec.maxPages) {
+    throw new Error('This worksheet has ' + pages.length + ' pages; the marker scheme supports ' + spec.maxPages + '.');
+  }
+  var S = spec.sizePt, I = spec.insetPt, Q = spec.quietPt;
+  pages.forEach(function (page, i) {
+    if (page.getRotation().angle !== 0) throw new Error('Page ' + (i + 1) + ' is rotated; not supported.');
+    var size = page.getSize(), W = size.width, H = size.height;
+    var topLeft = {            // top-left corner of each black square, PDF coords (y up)
+      TL: { x: I,         y: H - I },
+      TR: { x: W - I - S, y: H - I },
+      BL: { x: I,         y: I + S },
+      BR: { x: W - I - S, y: I + S }
+    };
+    Object.keys(topLeft).forEach(function (corner) {
+      var p = topLeft[corner];
+      page.drawRectangle({                       // white quiet zone, so nothing touches the marker
+        x: p.x - Q, y: p.y - S - Q, width: S + 2 * Q, height: S + 2 * Q,
+        color: rgb(1, 1, 1), borderWidth: 0
+      });
+      page.drawSvgPath(markerPath(spec, markerId(spec, corner, i + 1)), {
+        x: p.x, y: p.y, color: rgb(0, 0, 0), borderWidth: 0
+      });
+    });
+  });
+  return { bytes: await pdf.save(), pages: pages.length };
+}
+// ===== STAMP-END ==============================================================
+
+// ---------- helpers shared by both dialogs ----------
+function call(name) {
+  var args = Array.prototype.slice.call(arguments, 1);
+  return new Promise(function (resolve, reject) {
+    var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(function (e) {
+      reject(new Error((e && e.message) || String(e)));
+    });
+    r[name].apply(r, args);
+  });
+}
+
+function b64ToBytes(b64) {
+  var bin = atob(b64), out = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function bytesToB64(bytes) {
+  var s = '', CH = 0x8000;
+  for (var i = 0; i < bytes.length; i += CH) s += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  return btoa(s);
+}
+
+/**
+ * The whole "make the printable PDF" job for one worksheet, by short code:
+ * export the Doc to PDF (server) -> stamp the markers (here) -> save + link it (server).
+ * say(text) reports progress. Resolves { url, name, pages, warnings }.
+ */
+async function makePrintablePdfFor(shortCode, say) {
+  if (!window.PDFLib) throw new Error('The PDF library did not load (cdn.jsdelivr.net may be blocked). Reopen the dialog and try again.');
+  say = say || function () {};
+  var spec = await call('getMarkerSpec');
+  say('Exporting the worksheet to PDF…');
+  var ex = await call('markerExportForShortCode', shortCode);
+  say('Adding page markers…');
+  var st = await stampPdf(b64ToBytes(ex.base64), spec);
+  say('Saving the printable PDF…');
+  var saved = await call('markerSaveForShortCode', shortCode, bytesToB64(st.bytes));
+  return { url: saved.url, name: saved.name, pages: st.pages, warnings: ex.warnings || [], sharing: saved.sharing, versioned: !!saved.versioned };
+}
+</script>
